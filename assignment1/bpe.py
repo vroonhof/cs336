@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from typing import BinaryIO
 
+import multiprocessing
 from collections import Counter
 import regex as re
 def find_chunk_boundaries(
@@ -51,24 +52,56 @@ def find_chunk_boundaries(
     # Make sure all boundaries are unique, but might be fewer than desired_num_chunks
     return sorted(set(chunk_boundaries))
 
-def pretokenize(
-    f: BinaryIO,
-    num_processes: int,
-    boundaries: list[int],
-) -> Counter[bytes]:
-    """Reads chunks of a file and counts word occurrences."""
-    # This pattern is similar to the one used by GPT-2.
+def _process_chunk(input_path: str, start: int, end: int) -> Counter[tuple[bytes]]:
+    """Helper function to process a chunk of the file."""
     pat = re.compile(r"""'(?:[sdmt]|ll|ve|re)| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+""")
     word_counts = Counter()
-    # The following is a serial implementation, but you can parallelize this
-    # by sending each start/end pair to a set of processes.
-    for start, end in zip(boundaries[:-1], boundaries[1:]):
+    with open(input_path, "rb") as f:
         f.seek(start)
         chunk = f.read(end - start).decode("utf-8", errors="ignore")
         for match in pat.finditer(chunk):
-            tokens = tuple(match.group(0).encode("utf-8"))
+            tokens = tuple(bytes([b]) for b in match.group(0).encode("utf-8"))
             word_counts[tokens] += 1
     return word_counts
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+def pretokenize(
+    input_path: str,
+    num_processes: int,
+    boundaries: list[int],
+) -> Counter[tuple[bytes]]:
+    """Reads chunks of a file and counts word occurrences."""
+    # This pattern is similar to the one used by GPT-2.
+    pat = re.compile(r"""'(?:[sdmt]|ll|ve|re)| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+""")
+
+    with multiprocessing.Pool(processes=num_processes) as pool:
+        # Prepare arguments for each chunk
+        chunk_args = [(input_path, start, end) for start, end in zip(boundaries[:-1], boundaries[1:])]
+
+        # Process chunks in parallel
+        chunk_results = pool.starmap(_process_chunk, chunk_args)
+
+    # Combine the results from all chunks
+    word_counts = Counter()
+    for result in chunk_results:
+        word_counts.update(result)
+
+    return word_counts
+
+
 
 
 class Bpe:
@@ -127,23 +160,22 @@ class Bpe:
                 merges:
                     BPE merges ordered by order of creation.
         """
-        with open(input_path, "rb") as f:
-            pretoken_counts = Bpe.count_pretokens(f)
+        pretoken_counts = Bpe.count_pretokens(input_path)
         
         vocab, merges = Bpe.compute_vocab(pretoken_counts, vocab_size, special_tokens)
 
         return vocab, merges
 
     @staticmethod
-    def count_pretokens(f):
+    def count_pretokens(input_path):
         num_processes = 4
-        boundaries = find_chunk_boundaries(f, num_processes, b"<|endoftext|>")
-        pretoken_counts = pretokenize(f, num_processes, boundaries)
+        with open(input_path, "rb") as f:
+            boundaries = find_chunk_boundaries(f, num_processes, b"<|endoftext|>")
+        pretoken_counts = pretokenize(input_path, num_processes, boundaries)
         return pretoken_counts
 
     @staticmethod
-    def compute_vocab(pretoken_counts: dict[bytes, int], vocab_size: int, special_tokens: list[str]):
+    def compute_vocab(pretoken_counts: Counter[tuple[bytes]], vocab_size: int, special_tokens: list[str]):
         vocab, next_token_id = Bpe._initialize_vocab(special_tokens)
         merges = []
         return vocab,merges
-    

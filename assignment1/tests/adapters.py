@@ -8,8 +8,8 @@ from jaxtyping import Float, Int
 import numpy.typing as npt
 import torch
 from torch import Tensor
-
 from assignment1.bpe import Bpe
+
 
 
 def run_linear(

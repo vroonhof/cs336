@@ -1,8 +1,12 @@
-import io
+import os
+import tempfile
 from collections import Counter
 
 from assignment1.bpe import Bpe
 
+def mktuple(byte_str: bytes) -> tuple[bytes, ...]:
+    """Helper function to convert a bytes string into a tuple of single-byte tuples."""
+    return tuple(bytes([b]) for b in byte_str)
 
 def test_count_pretokens():
     """
@@ -12,19 +16,125 @@ def test_count_pretokens():
 lower lower widest widest widest
 newest newest newest newest newest newest
 """
-    file = io.BytesIO(text.encode("utf-8"))
+    # Create a temporary file
+    with tempfile.NamedTemporaryFile(delete=False) as temp_file:
+        temp_file.write(text.encode("utf-8"))
+        temp_path = temp_file.name
+    
+    try:
+        expected_counts = Counter(
+            {
+                mktuple(b"low"): 1,
+                mktuple(b"lower"): 1,
+                mktuple(b" low"): 4,
+                mktuple(b" lower"): 1,
+                mktuple(b"\n",): 3,
+                mktuple(b" widest"): 3,
+                mktuple(b"newest"): 1,
+                mktuple(b" newest"): 5,
+            }
+        )
 
-    expected_counts = Counter(
-        {
-            tuple(b"low"): 1,
-            tuple(b" low"): 4,
-            tuple(b"\n"): 3,
-            tuple(b"lower"): 1,
-            tuple(b" lower"): 1,
-            tuple(b" widest"): 3,
-            tuple(b"newest"): 1,
-            tuple(b" newest"): 5,
-        }
-    )
+        assert Bpe.count_pretokens(temp_path) == expected_counts
+    finally:
+        # Clean up the temporary file
+        os.unlink(temp_path)
 
-    assert Bpe.count_pretokens(file) == expected_counts
+
+def test_compute_vocab_empty():
+    """
+    Tests that compute_vocab correctly handles an empty pretoken_counts dictionary.
+    """
+    empty_counts = Counter()
+    special_tokens = ["<|endoftext|>", "<|padding|>"]
+    vocab_size = 300  # Standard size including special tokens
+    
+    # Call compute_vocab with empty pretoken_counts
+    vocab, merges = Bpe.compute_vocab(empty_counts, vocab_size, special_tokens)
+    
+    # Check that vocab has exactly 256 single-byte tokens + the special tokens
+    assert len(vocab) == 256 + len(special_tokens)
+    
+    # Check that merges list is empty since there are no tokens to merge
+    assert len(merges) == 0
+
+
+def test_special_tokens_encoding():
+    """
+    Tests that special tokens are properly encoded in the vocabulary.
+    """
+    # Initialize with some special tokens
+    special_tokens = ["<|endoftext|>", "<|padding|>"]
+    
+    # Get vocab directly from initialize_vocab
+    vocab, _ = Bpe._initialize_vocab(special_tokens)
+    
+    # Check that special tokens are properly encoded in the vocabulary
+    special_token_bytes = [token.encode("utf-8") for token in special_tokens]
+    for token_bytes in special_token_bytes:
+        assert token_bytes in vocab.values()
+
+
+def test_compute_vocab_single_pair():
+    """
+    Tests compute_vocab with a single pretoken that consists of just two characters.
+    """
+    # Create a counter with a single pretoken pair
+    pretoken_counts = Counter({(b'a',b'b'): 10})
+    special_tokens = []
+    vocab_size = 257  # 256 bytes + 1 merge
+    
+    # Call compute_vocab with this simple counter
+    vocab, merges = Bpe.compute_vocab(pretoken_counts, vocab_size, special_tokens)
+    
+    # Should have a single merge
+    assert len(merges) == 1
+    assert merges[0] == (b'a', b'b')
+    
+    # Check that the vocab has 257 entries (256 bytes + 1 merge)
+    assert len(vocab) == 257
+    
+    # The merged token should be in the vocabulary
+    merged_token = b"ab"
+    assert merged_token in vocab.values()
+
+
+def test_compute_vocab_lexicographical_order():
+    """
+    Tests compute_vocab prefers the lexicographically first pair when counts are equal.
+    """
+    # Create a counter with two different pretokens of equal counts
+    pretoken_counts = Counter({
+        (b"a", b"b"): 10,  # Lexicographically first
+        (b"c", b"d"): 10   # Equal count but lexicographically second
+    })
+    special_tokens = []
+    vocab_size = 257  # 256 bytes + 1 merge
+    
+    # Call compute_vocab, limiting to a single merge
+    vocab, merges = Bpe.compute_vocab(pretoken_counts, vocab_size, special_tokens)
+    
+    # Should have only one merge, and it should be the lexicographically first
+    assert len(merges) == 1
+    assert merges[0] == (b'a', b'b')
+
+
+def test_compute_vocab_frequency_overrides_order():
+    """
+    Tests compute_vocab prefers higher frequency pairs over lexicographical order.
+    """
+    # Create a counter with two different pretokens, where the lexicographically 
+    # second one has a higher count
+    pretoken_counts = Counter({
+        (b"a", b"b"): 5,   # Lexicographically first but lower count
+        (b"c", b"d"): 10   # Higher count but lexicographically second
+    })
+    special_tokens = []
+    vocab_size = 257  # 256 bytes + 1 merge
+    
+    # Call compute_vocab, limiting to a single merge
+    vocab, merges = Bpe.compute_vocab(pretoken_counts, vocab_size, special_tokens)
+    
+    # Should have only one merge, and it should be the higher frequency one
+    assert len(merges) == 1
+    assert merges[0] == (b'c', b'd')
