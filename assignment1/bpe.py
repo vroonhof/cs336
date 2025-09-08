@@ -178,4 +178,42 @@ class Bpe:
     def compute_vocab(pretoken_counts: Counter[tuple[bytes]], vocab_size: int, special_tokens: list[str]):
         vocab, next_token_id = Bpe._initialize_vocab(special_tokens)
         merges = []
+        while len(vocab) < vocab_size:
+            pair_counts = Counter()
+            for token_tuple, count in pretoken_counts.items():
+                for i in range(len(token_tuple) - 1):
+                    pair = (token_tuple[i], token_tuple[i + 1])
+                    pair_counts[pair] += count
+            if not pair_counts:
+                break
+            # Find the most common pair, breaking ties by choosing the smallest k such that the top k pairs are not tied
+            k = 1
+            while k <= 1024:
+                top_candidates = pair_counts.most_common(k)
+                if len(top_candidates) < k or top_candidates[0][1] != top_candidates[-1][1]:
+                    break
+                k *= 2
+            if k > 1024:
+                raise ValueError(f"Too many ties in pair counts for count {top_candidates[0][1]}")
+            ties = [pair for pair, count in top_candidates if count == top_candidates[0][1]]
+            most_common_pair = max(ties)
+
+            # most_common_pair, _ = pair_counts.most_common(1)[0]
+            merges.append(most_common_pair)
+            new_token = most_common_pair[0] + most_common_pair[1]
+            vocab[next_token_id] = new_token
+            next_token_id += 1
+            new_pretoken_counts = Counter()
+            for token_tuple, count in pretoken_counts.items():
+                new_token_tuple = []
+                i = 0
+                while i < len(token_tuple):
+                    if i < len(token_tuple) - 1 and (token_tuple[i], token_tuple[i + 1]) == most_common_pair:
+                        new_token_tuple.append(new_token)
+                        i += 2
+                    else:
+                        new_token_tuple.append(token_tuple[i])
+                        i += 1
+                new_pretoken_counts[tuple(new_token_tuple)] += count
+            pretoken_counts = new_pretoken_counts
         return vocab,merges

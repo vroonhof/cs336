@@ -101,7 +101,7 @@ def test_compute_vocab_single_pair():
 
 def test_compute_vocab_lexicographical_order():
     """
-    Tests compute_vocab prefers the lexicographically first pair when counts are equal.
+    Tests compute_vocab prefers the lexicographically greater pair when counts are equal.
     """
     # Create a counter with two different pretokens of equal counts
     pretoken_counts = Counter({
@@ -116,7 +116,7 @@ def test_compute_vocab_lexicographical_order():
     
     # Should have only one merge, and it should be the lexicographically first
     assert len(merges) == 1
-    assert merges[0] == (b'a', b'b')
+    assert merges[0] == (b'c', b'd')
 
 
 def test_compute_vocab_frequency_overrides_order():
