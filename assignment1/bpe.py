@@ -6,6 +6,12 @@ from typing import BinaryIO
 import multiprocessing
 from collections import Counter
 import regex as re
+
+def mktuple(byte_str: bytes) -> tuple[bytes, ...]:
+    """Helper function to convert a bytes string into a tuple of single-byte tuples."""
+    return tuple(bytes([b]) for b in byte_str)
+
+
 def find_chunk_boundaries(
     file: BinaryIO,
     desired_num_chunks: int,
@@ -52,16 +58,26 @@ def find_chunk_boundaries(
     # Make sure all boundaries are unique, but might be fewer than desired_num_chunks
     return sorted(set(chunk_boundaries))
 
-def _process_chunk(input_path: str, start: int, end: int) -> Counter[tuple[bytes]]:
+def regex_split_iter(pattern, text):
+    last_end = 0
+    for match in re.finditer(pattern, text):
+        yield text[last_end:match.start()]
+        last_end = match.end()
+    yield text[last_end:]
+
+
+def _process_chunk(input_path: str, start: int, end: int, special_tokens: list[str]) -> Counter[tuple[bytes]]:
     """Helper function to process a chunk of the file."""
+    special_re = re.compile("|".join(f"({re.escape(token)})" for token in special_tokens))
     pat = re.compile(r"""'(?:[sdmt]|ll|ve|re)| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+""")
     word_counts = Counter()
     with open(input_path, "rb") as f:
         f.seek(start)
         chunk = f.read(end - start).decode("utf-8", errors="ignore")
-        for match in pat.finditer(chunk):
-            tokens = tuple(bytes([b]) for b in match.group(0).encode("utf-8"))
-            word_counts[tokens] += 1
+        for segment in regex_split_iter(special_re, chunk):
+            for match in pat.finditer(segment):
+                tokens = tuple(bytes([b]) for b in match.group(0).encode("utf-8"))
+                word_counts[tokens] += 1
     return word_counts
 
 
@@ -82,6 +98,7 @@ def pretokenize(
     input_path: str,
     num_processes: int,
     boundaries: list[int],
+    special_tokens: list[str]
 ) -> Counter[tuple[bytes]]:
     """Reads chunks of a file and counts word occurrences."""
     # This pattern is similar to the one used by GPT-2.
@@ -89,7 +106,7 @@ def pretokenize(
 
     with multiprocessing.Pool(processes=num_processes) as pool:
         # Prepare arguments for each chunk
-        chunk_args = [(input_path, start, end) for start, end in zip(boundaries[:-1], boundaries[1:])]
+        chunk_args = [(input_path, start, end, special_tokens) for start, end in zip(boundaries[:-1], boundaries[1:])]
 
         # Process chunks in parallel
         chunk_results = pool.starmap(_process_chunk, chunk_args)
@@ -160,23 +177,25 @@ class Bpe:
                 merges:
                     BPE merges ordered by order of creation.
         """
-        pretoken_counts = Bpe.count_pretokens(input_path)
+        pretoken_counts = Bpe.count_pretokens(input_path, special_tokens)
         
         vocab, merges = Bpe.compute_vocab(pretoken_counts, vocab_size, special_tokens)
 
         return vocab, merges
 
     @staticmethod
-    def count_pretokens(input_path):
+    def count_pretokens(input_path, special_tokens):
         num_processes = 4
         with open(input_path, "rb") as f:
             boundaries = find_chunk_boundaries(f, num_processes, b"<|endoftext|>")
-        pretoken_counts = pretokenize(input_path, num_processes, boundaries)
+        pretoken_counts = pretokenize(input_path, num_processes, boundaries, special_tokens)
         return pretoken_counts
 
     @staticmethod
     def compute_vocab(pretoken_counts: Counter[tuple[bytes]], vocab_size: int, special_tokens: list[str]):
         vocab, next_token_id = Bpe._initialize_vocab(special_tokens)
+        special_tuples = {mktuple(token.encode("utf-8")) for token in special_tokens}
+        pretoken_counts = Counter({k: v for k, v in pretoken_counts.items() if k not in special_tuples})
         merges = []
         while len(vocab) < vocab_size:
             pair_counts = Counter()

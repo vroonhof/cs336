@@ -35,7 +35,48 @@ newest newest newest newest newest newest
             }
         )
 
-        assert Bpe.count_pretokens(temp_path) == expected_counts
+        assert Bpe.count_pretokens(temp_path, ["<|endoftext|>"]) == expected_counts
+    finally:
+        # Clean up the temporary file
+        os.unlink(temp_path)
+
+
+def test_count_pretokens_exclude_special_tokens():
+    """
+    Tests that count_pretokens correctly excludes special tokens from the counts.
+    """
+    # Text with a mix of regular words and special tokens
+    text = "hello <|endoftext|> world <|padding|> test"
+    
+    # Create a temporary file
+    with tempfile.NamedTemporaryFile(delete=False) as temp_file:
+        temp_file.write(text.encode("utf-8"))
+        temp_path = temp_file.name
+    
+    try:
+        # Define special tokens to exclude
+        special_tokens = ["<|endoftext|>", "<|padding|>"]
+        
+        # Expected counts should not include the special tokens
+        expected_counts = Counter(
+            {
+                mktuple(b"hello"): 1,
+                mktuple(b" world"): 1,
+                mktuple(b" test"): 1,
+                # Note: special tokens should not be in the counts
+                # Spaces around special tokens should still be counted
+                mktuple(b" "): 2  # Space before "world" and before "test"
+            }
+        )
+        
+        result = Bpe.count_pretokens(temp_path, special_tokens)
+        
+        # Check that no special tokens are in the result
+        for special_token in special_tokens:
+            special_token_tuple = mktuple(special_token.encode("utf-8"))
+            assert special_token_tuple not in result, f"Special token {special_token} should not be in counts"
+        
+        assert result == expected_counts
     finally:
         # Clean up the temporary file
         os.unlink(temp_path)
@@ -138,3 +179,33 @@ def test_compute_vocab_frequency_overrides_order():
     # Should have only one merge, and it should be the higher frequency one
     assert len(merges) == 1
     assert merges[0] == (b'c', b'd')
+
+
+def test_special_tokens_in_pretoken_count():
+    """
+    Tests that special tokens are not included in pretoken counts directly from the text.
+    """
+    # Create text with special tokens
+    text = "hello <|special|> world"
+    special_token_bytes = b"<|special|>"
+    
+    # Create a temporary file
+    with tempfile.NamedTemporaryFile(delete=False) as temp_file:
+        temp_file.write(text.encode("utf-8"))
+        temp_path = temp_file.name
+    
+    try:
+        # Process the file with the special token specified
+        pretoken_counts = Bpe.count_pretokens(temp_path, [special_token_bytes])
+        
+        # Check that the special token is not in the counts
+        special_token_tuple = mktuple(special_token_bytes)
+        assert special_token_tuple not in pretoken_counts, "Special token should not be in pretoken counts"
+        
+        # Check that other tokens are still counted correctly
+        assert mktuple(b"hello") in pretoken_counts
+        assert mktuple(b" world") in pretoken_counts
+    finally:
+        # Clean up the temporary file
+        os.unlink(temp_path)
+
