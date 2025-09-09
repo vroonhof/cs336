@@ -185,7 +185,7 @@ class Bpe:
 
     @staticmethod
     def count_pretokens(input_path, special_tokens):
-        num_processes = 4
+        num_processes = 16
         with open(input_path, "rb") as f:
             boundaries = find_chunk_boundaries(f, num_processes, b"<|endoftext|>")
         pretoken_counts = pretokenize(input_path, num_processes, boundaries, special_tokens)
@@ -197,14 +197,13 @@ class Bpe:
         special_tuples = {mktuple(token.encode("utf-8")) for token in special_tokens}
         pretoken_counts = Counter({k: v for k, v in pretoken_counts.items() if k not in special_tuples})
         merges = []
-        while len(vocab) < vocab_size:
-            pair_counts = Counter()
-            for token_tuple, count in pretoken_counts.items():
-                for i in range(len(token_tuple) - 1):
-                    pair = (token_tuple[i], token_tuple[i + 1])
-                    pair_counts[pair] += count
-            if not pair_counts:
-                break
+        pair_counts = Counter()
+        for token_tuple, count in pretoken_counts.items():
+            for i in range(len(token_tuple) - 1):
+                pair = (token_tuple[i], token_tuple[i + 1])
+                pair_counts[pair] += count
+
+        while len(vocab) < vocab_size and pair_counts:
             # Find the most common pair, breaking ties by choosing the smallest k such that the top k pairs are not tied
             k = 1
             while k <= 1024:
@@ -220,14 +219,24 @@ class Bpe:
             # most_common_pair, _ = pair_counts.most_common(1)[0]
             merges.append(most_common_pair)
             new_token = most_common_pair[0] + most_common_pair[1]
+            
             vocab[next_token_id] = new_token
             next_token_id += 1
+            pair_counts.pop(most_common_pair)
             new_pretoken_counts = Counter()
             for token_tuple, count in pretoken_counts.items():
                 new_token_tuple = []
                 i = 0
+                matched = False
                 while i < len(token_tuple):
                     if i < len(token_tuple) - 1 and (token_tuple[i], token_tuple[i + 1]) == most_common_pair:
+                        matched = True
+                        if i > 0:
+                            pair_counts[(token_tuple[i - 1], token_tuple[i])] -= count
+                            pair_counts[(token_tuple[i - 1], new_token)] += count
+                        if i < len(token_tuple) - 2:
+                            pair_counts[(token_tuple[i + 1], token_tuple[i + 2])] -= count
+                            pair_counts[(new_token, token_tuple[i + 2])] += count
                         new_token_tuple.append(new_token)
                         i += 2
                     else:
@@ -235,4 +244,5 @@ class Bpe:
                         i += 1
                 new_pretoken_counts[tuple(new_token_tuple)] += count
             pretoken_counts = new_pretoken_counts
-        return vocab,merges
+
+        return vocab, merges
